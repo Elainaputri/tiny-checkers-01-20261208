@@ -82,6 +82,7 @@ class Budget(Exception):
 
 remaining = 0
 table = {}
+killers = {}
 randomizer = random.Random(0)
 ZOBRIST = tuple(tuple(randomizer.getrandbits(64) for _ in range(32)) for _ in range(4))
 SIDE_KEY = randomizer.getrandbits(64)
@@ -118,6 +119,9 @@ def search(black, white, kings, side, quiet, plies, depth, alpha, beta):
         return 0
     if depth<=0:
         return evaluate(black,white,kings,side)
+    preferred = entry[4] if entry is not None and entry[0]==state else None
+    killer_moves = killers.get(plies,())
+    moves.sort(key=lambda move: (move[0]!=preferred,-len(move[0]) if move[4] else 0,move[0] not in killer_moves))
     original_alpha = alpha
     best, best_path = -40000, None
     for path,b,w,k,capture in moves:
@@ -126,6 +130,8 @@ def search(black, white, kings, side, quiet, plies, depth, alpha, beta):
             best,best_path = score,path
         alpha = max(alpha,score)
         if alpha>=beta:
+            if not capture and path not in killer_moves:
+                killers[plies] = (path,)+tuple(killer_moves[:1])
             break
     flag = -1 if best<=original_alpha else 1 if best>=beta else 0
     table[key] = (state,depth,best,flag,best_path)
@@ -145,8 +151,10 @@ def choose(game):
     selected = game['legal_moves'][0]
     moves = generate(black,white,kings,side)
     table.clear()
+    killers.clear()
     remaining = 6000
     for depth in range(1,41):
+        moves.sort(key=lambda move: ''.join(SQUARES[i] for i in move[0])!=selected)
         best, candidate = -40000, selected
         try:
             for path,b,w,k,capture in moves:
