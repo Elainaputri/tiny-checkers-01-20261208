@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+import random
 from urllib.parse import urlsplit
 
 SQUARES = tuple('abcdefgh'[2*(i%4)+(i//4)%2]+str(i//4+1) for i in range(32))
@@ -80,6 +81,19 @@ class Budget(Exception):
     pass
 
 remaining = 0
+table = {}
+randomizer = random.Random(0)
+ZOBRIST = tuple(tuple(randomizer.getrandbits(64) for _ in range(32)) for _ in range(4))
+SIDE_KEY = randomizer.getrandbits(64)
+
+def zobrist(black, white, kings, side):
+    key = SIDE_KEY if side else 0
+    for kind,pieces in enumerate((black&~kings,black&kings,white&~kings,white&kings)):
+        while pieces:
+            bit = pieces&-pieces
+            pieces ^= bit
+            key ^= ZOBRIST[kind][bit.bit_length()-1]
+    return key
 
 def search(black, white, kings, side, quiet, plies, depth, alpha, beta):
     global remaining
@@ -88,6 +102,15 @@ def search(black, white, kings, side, quiet, plies, depth, alpha, beta):
         raise Budget
     if quiet>=40:
         return 0
+    entry = None
+    if depth>0:
+        state = (black,white,kings,side,quiet,plies)
+        key = (zobrist(black,white,kings,side),quiet,plies)
+        entry = table.get(key)
+        if entry is not None and entry[0]==state and entry[1]>=depth:
+            score,flag = entry[2:4]
+            if flag==0 or (flag==1 and score>=beta) or (flag==-1 and score<=alpha):
+                return score
     moves = generate(black,white,kings,side)
     if not moves:
         return -30000+plies
@@ -95,13 +118,17 @@ def search(black, white, kings, side, quiet, plies, depth, alpha, beta):
         return 0
     if depth<=0:
         return evaluate(black,white,kings,side)
-    best = -40000
+    original_alpha = alpha
+    best, best_path = -40000, None
     for path,b,w,k,capture in moves:
         score = -search(b,w,k,1-side,0 if capture else quiet+1,plies+1,depth-1,-beta,-alpha)
-        best = max(best,score)
+        if score>best:
+            best,best_path = score,path
         alpha = max(alpha,score)
         if alpha>=beta:
             break
+    flag = -1 if best<=original_alpha else 1 if best>=beta else 0
+    table[key] = (state,depth,best,flag,best_path)
     return best
 
 def choose(game):
@@ -117,6 +144,7 @@ def choose(game):
     side = int(colour=='w')
     selected = game['legal_moves'][0]
     moves = generate(black,white,kings,side)
+    table.clear()
     remaining = 6000
     for depth in range(1,41):
         best, candidate = -40000, selected
