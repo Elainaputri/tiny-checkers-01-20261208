@@ -76,7 +76,16 @@ def evaluate(black, white, kings, side):
     value += 60*((black&kings).bit_count()-(white&kings).bit_count())
     return value if side==0 else -value
 
+class Budget(Exception):
+    pass
+
+remaining = 0
+
 def search(black, white, kings, side, quiet, plies, depth, alpha, beta):
+    global remaining
+    remaining -= 1
+    if remaining<0:
+        raise Budget
     if quiet>=40:
         return 0
     moves = generate(black,white,kings,side)
@@ -96,6 +105,7 @@ def search(black, white, kings, side, quiet, plies, depth, alpha, beta):
     return best
 
 def choose(game):
+    global remaining
     if len(game['legal_moves'])==1:
         return game['legal_moves'][0]
     board,colour,quiet = game['position'].split()
@@ -105,13 +115,23 @@ def choose(game):
         if piece.lower()=='w': white |= 1<<i
         if piece in 'BW': kings |= 1<<i
     side = int(colour=='w')
-    best, selected = -40000, game['legal_moves'][0]
-    for path,b,w,k,capture in generate(black,white,kings,side):
-        move = ''.join(SQUARES[i] for i in path)
-        assert move in game['legal_moves'], move
-        value = -search(b,w,k,1-side,0 if capture else int(quiet)+1,game['plies']+1,3,-40000,-best)
-        if value>best:
-            best,selected = value,move
+    selected = game['legal_moves'][0]
+    moves = generate(black,white,kings,side)
+    remaining = 6000
+    for depth in range(1,41):
+        best, candidate = -40000, selected
+        try:
+            for path,b,w,k,capture in moves:
+                move = ''.join(SQUARES[i] for i in path)
+                assert move in game['legal_moves'], move
+                value = -search(b,w,k,1-side,0 if capture else int(quiet)+1,game['plies']+1,depth-1,-40000,-best)
+                if value>best:
+                    best,candidate = value,move
+        except Budget:
+            break
+        selected = candidate
+        if abs(best)>29000:
+            break
     return selected
 
 def run():
