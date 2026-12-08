@@ -1,0 +1,136 @@
+import http.client
+import json
+import os
+from urllib.parse import urlsplit
+
+SQUARES = tuple('abcdefgh'[2*(i%4)+(i//4)%2]+str(i//4+1) for i in range(32))
+STEPS, JUMPS = [], []
+for directions in (((1,-1),(1,1)),((-1,-1),(-1,1)),((1,-1),(1,1),(-1,-1),(-1,1))):
+    steps, jumps = [], []
+    for square in range(32):
+        row, col = square//4, 2*(square%4)+(square//4)%2
+        near, far = [], []
+        for dr, dc in directions:
+            r, c = row+dr, col+dc
+            if 0<=r<8 and 0<=c<8:
+                middle = r*4+c//2
+                near.append(middle)
+                r, c = row+2*dr, col+2*dc
+                if 0<=r<8 and 0<=c<8:
+                    far.append((middle,r*4+c//2))
+        steps.append(tuple(near))
+        jumps.append(tuple(far))
+    STEPS.append(steps)
+    JUMPS.append(jumps)
+
+def generate(black, white, kings, side):
+    own, enemy = (black,white) if side==0 else (white,black)
+    captures = []
+    def save(path, us, them, crowned, capture):
+        b,w = (us,them) if side==0 else (them,us)
+        captures.append((path,b,w,crowned,capture))
+    def jump(square, us, them, crowned, path):
+        origin = 1<<square
+        king = bool(crowned&origin)
+        continued = False
+        for middle, target in JUMPS[2 if king else side][square]:
+            victim, landing = 1<<middle, 1<<target
+            if them&victim and not (us|them)&landing:
+                continued = True
+                u, v = us^origin|landing, them^victim
+                promotes = not king and target//4==(7 if side==0 else 0)
+                k = crowned&~(origin|victim)
+                if king or promotes:
+                    k |= landing
+                if promotes:
+                    save(path+(target,),u,v,k,True)
+                else:
+                    jump(target,u,v,k,path+(target,))
+        if not continued and len(path)>1:
+            save(path,us,them,crowned,True)
+    pieces = own
+    while pieces:
+        bit = pieces&-pieces
+        pieces ^= bit
+        square = bit.bit_length()-1
+        jump(square,own,enemy,kings,(square,))
+    if captures:
+        return captures
+    pieces = own
+    while pieces:
+        bit = pieces&-pieces
+        pieces ^= bit
+        square = bit.bit_length()-1
+        king = bool(kings&bit)
+        for target in STEPS[2 if king else side][square]:
+            landing = 1<<target
+            if not (own|enemy)&landing:
+                k = kings&~bit
+                if king or target//4==(7 if side==0 else 0):
+                    k |= landing
+                save((square,target),own^bit|landing,enemy,k,False)
+    return captures
+
+def evaluate(black, white, kings, side):
+    value = 100*(black.bit_count()-white.bit_count())
+    value += 60*((black&kings).bit_count()-(white&kings).bit_count())
+    return value if side==0 else -value
+
+def search(black, white, kings, side, quiet, plies, depth, alpha, beta):
+    if quiet>=40:
+        return 0
+    moves = generate(black,white,kings,side)
+    if not moves:
+        return -30000+plies
+    if plies>=400:
+        return 0
+    if depth<=0:
+        return evaluate(black,white,kings,side)
+    best = -40000
+    for path,b,w,k,capture in moves:
+        score = -search(b,w,k,1-side,0 if capture else quiet+1,plies+1,depth-1,-beta,-alpha)
+        best = max(best,score)
+        alpha = max(alpha,score)
+        if alpha>=beta:
+            break
+    return best
+
+def choose(game):
+    if len(game['legal_moves'])==1:
+        return game['legal_moves'][0]
+    board,colour,quiet = game['position'].split()
+    black = white = kings = 0
+    for i,piece in enumerate(board):
+        if piece.lower()=='b': black |= 1<<i
+        if piece.lower()=='w': white |= 1<<i
+        if piece in 'BW': kings |= 1<<i
+    side = int(colour=='w')
+    best, selected = -40000, game['legal_moves'][0]
+    for path,b,w,k,capture in generate(black,white,kings,side):
+        move = ''.join(SQUARES[i] for i in path)
+        assert move in game['legal_moves'], move
+        value = -search(b,w,k,1-side,0 if capture else int(quiet)+1,game['plies']+1,3,-40000,-best)
+        if value>best:
+            best,selected = value,move
+    return selected
+
+def run():
+    url = urlsplit(os.environ['MAKEFUN_ENV_URL'])
+    connection = http.client.HTTPConnection(url.hostname,url.port)
+    def post(route,body):
+        connection.request('POST',url.path+route,json.dumps(body),{'Content-Type':'application/json'})
+        response = connection.getresponse()
+        answer = json.loads(response.read())
+        if response.status!=200:
+            raise RuntimeError(answer)
+        return answer
+    while True:
+        game = post('/game',{})
+        if game['status']=='done':
+            break
+        while game['status']=='your_move':
+            game = post('/move',{'game':game['game'],'move':choose(game)})
+        print(game['game'],game['outcome'],game['reason'],flush=True)
+
+if __name__=='__main__':
+    run()
